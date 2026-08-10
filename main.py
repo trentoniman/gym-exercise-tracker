@@ -1,7 +1,7 @@
 import time
 import machine
 
-led = machine.Pin(2, machine.Pin.OUT)
+led = machine.Pin(8, machine.Pin.OUT)
 
 #MPU6050 Library
 class MPU6050:
@@ -49,8 +49,18 @@ mpu = MPU6050(MPUi2c)
 
 while True:
     data = mpu.get_values()
-    print("Accel: ax={:.2f}g, ay={:.2f}g, az={:.2f}g".format(*data["accel"]))
-    print("Gyro:  gx={:.2f}°, gy={:.2f}°, gz={:.2f}°".format(*data["gyro"]))
-    print("Temp:  {:.1f}°C\n".format(data["temp"]))
+    dataX = data["accel"][0] * 9.81
+    dataY = data["accel"][1] * 9.81
+    dataZ = data["accel"][2] * 9.81
 
-    time.sleep(0.5)
+    magnitude_accel = (dataX**2 + dataY**2 + dataZ**2)**0.5
+    if magnitude_accel > 12:
+        led.off()
+        print("movement detected")
+    else:
+        led.on()
+
+    #print("Gyro:  gx={:.2f}°, gy={:.2f}°, gz={:.2f}°".format(*data["gyro"]))
+    #print("Temp:  {:.1f}°C\n".format(data["temp"]))
+
+    time.sleep(.05)
