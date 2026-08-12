@@ -1,8 +1,14 @@
 import time
-import math
 import machine
+import ubluetooth
+import struct
 
 led = machine.Pin(8, machine.Pin.OUT)
+
+saved_data = []
+
+in_set = False
+send_data = False
 
 #MPU6050 Library
 class MPU6050:
@@ -42,45 +48,129 @@ class MPU6050:
             "gyro": (gx, gy, gz)
         }
 
+#Bluetooth Low Energy (BLE) setup
+ble = ubluetooth.BLE()
+ble.active(True)
 
+conn_handle = None
+
+print("BLE active:", ble.active())
+
+SERVICE_UUID = ubluetooth.UUID("135962ca-9655-11f1-a16c-325096b39f47")
+CHARACTERISTIC_UUID = ubluetooth.UUID("19cb57f8-9655-11f1-8831-325096b39f47")
+
+_IRQ_CENTRAL_CONNECT = 1
+_IRQ_CENTRAL_DISCONNECT = 2
+_IRQ_GATTS_WRITE = 3
+
+def advertise():
+
+    name = "GymTracker"
+
+    payload = bytearray()
+
+    payload += struct.pack(
+        "BB",
+        len(name) + 1,
+        0x09
+    )
+
+    payload += name.encode()
+
+    ble.gap_advertise(
+        100000,
+        adv_data=payload
+    )
+
+    print("Advertising...")
+
+CHARACTERISTIC = (CHARACTERISTIC_UUID, ubluetooth.FLAG_READ | ubluetooth.FLAG_WRITE | ubluetooth.FLAG_NOTIFY)
+
+SERVICE = (SERVICE_UUID,(CHARACTERISTIC,))
+
+((value_handle,),) = ble.gatts_register_services((SERVICE,))
+
+def bluetooth_irq(event, data):
+    global conn_handle
+    global in_set
+    global send_data
+    if event == _IRQ_CENTRAL_CONNECT:
+        
+        conn_handle, addr_type, addr = data
+        print("Phone connected")
+
+    elif event == _IRQ_CENTRAL_DISCONNECT:
+        conn_handle, addr_type, addr = data
+        print("Phone disconnected")
+
+        conn_handle = None
+
+        advertise()
+
+    elif event == _IRQ_GATTS_WRITE:
+        conn_handle, attr_handle = data
+
+        if attr_handle == value_handle:
+            message = ble.gatts_read(value_handle)
+
+            print("Received:", message)
+            #Handle received message
+            if message == b"START":
+                saved_data.clear()
+                send_data = False
+
+                print("Starting set...")
+                led.value(1)
+                
+                in_set = True
+            elif message == b"STOP":
+                print("Stopping set...")
+                led.value(0)
+
+                in_set = False
+                send_data = True
+
+ble.irq(bluetooth_irq)
+advertise()
 
 MPUi2c = machine.I2C(0, sda=machine.Pin(5), scl=machine.Pin(6), freq=400000)
 
 mpu = MPU6050(MPUi2c)
 
-saved_data = []
-
-in_set = False
-
-is_moving = 0
-not_moving = 0
-
 while True:
+    #Get movement data and convert to m/s^2
     data = mpu.get_values()
     dataX = data["accel"][0] * 9.81
     dataY = data["accel"][1] * 9.81
     dataZ = data["accel"][2] * 9.81
 
-    pitch = math.atan2(-dataX, (dataY*dataY + dataZ*dataZ)**0.5)
-    roll = math.atan2(dataY, dataZ)
+    gx = data["gyro"][0]
+    gy = data["gyro"][1]
+    gz = data["gyro"][2]
 
-    linearX = dataX - (-9.81 * math.sin(pitch))
-    linearY = dataY - (9.81 * math.sin(roll) * math.cos(pitch))
-    linearZ = dataZ - (9.81 * math.cos(roll) * math.cos(pitch))
+    print("Accel:  ax={:.2f} m/s², ay={:.2f} m/s², az={:.2f} m/s²".format(dataX, dataY, dataZ))
 
-    vertical_accel = (linearX * (-math.sin(pitch)) + linearY * (math.sin(roll) * math.cos(pitch)) + linearZ * (math.cos(roll) * math.cos(pitch)))
+    if in_set:
+        timestamp = time.ticks_ms()
+        saved_data.append((timestamp, dataX, dataY, dataZ, gx, gy, gz))
 
-    magnitude_accel = (dataX**2 + dataY**2 + dataZ**2)**0.5
+    #Append data to list if set is currently going.
+    if send_data:
+        print("Sending data to phone...")
 
-    print(vertical_accel)
+        for entry in saved_data:
+            timestamp, ax, ay, az, gx, gy, gz = entry
 
-    if vertical_accel > 0.5:
-        print("UP")
-    elif vertical_accel < -0.5:
-        print("DOWN")
+            packet = struct.pack("<hhhhhh", timestamp, int(ax)*100, int(ay)*100, int(az)*100, int(gx)*100, int(gy)*100, int(gz)*100)
 
+            ble.gatts_notify(conn_handle, value_handle, packet)
 
-    #print("Gyro:  gx={:.2f}°, gy={:.2f}°, gz={:.2f}°".format(*data["gyro"]))
-    #print("Temp:  {:.1f}°C\n".format(data["temp"]))
+            time.sleep(0.05)
+
+        saved_data.clear()
+        send_data = False
+
+        print("Data sent and cleared.")
+
 
     time.sleep(.05)
